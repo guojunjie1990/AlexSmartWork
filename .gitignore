@@ -5,9 +5,10 @@ Desktop.ini
 *.swp
 *~
 
-# Build outputs
-bin/*
-!bin/.gitkeep
+# Build outputs (skill-local tools are ignored at any depth)
+bin/
+**/bin/*
+!**/bin/.gitkeep
 
 # Go build/test artifacts
 *.test

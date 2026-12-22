@@ -17,6 +17,25 @@ import (
 
 type resp map[string]any
 
+type orcaNotifyOptions struct {
+	enabled      bool
+	to           string
+	subject      string
+	evidence     string
+	taskID       string
+	dispatchID   string
+	senderHandle string
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func outJSON(v resp) {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	fmt.Println(string(b))
@@ -105,34 +124,48 @@ func containsMention(mentions, agent string) bool {
 	return false
 }
 
-func maybeNotifyOrca(notify bool, kind, task, from, to, subject, body, evidence string, seq, attempt int64) (bool, string) {
-	if !notify {
+func maybeNotifyOrca(opts orcaNotifyOptions, kind, task, from, body string, seq, attempt int64) (bool, string) {
+	if !opts.enabled {
 		return false, ""
 	}
-	var cmd *exec.Cmd
+	msg := fmt.Sprintf("[board seq=%d task=%s attempt=%d from=%s] %s", seq, task, attempt, from, body)
+	subject := firstNonEmpty(opts.subject, fmt.Sprintf("[%s] task=%s seq=%d", kind, task, seq))
+	if opts.evidence != "" {
+		msg += "\nEvidence: " + opts.evidence
+	}
+
+	args := []string{"orchestration", "send"}
 	switch kind {
 	case "done":
-		res := fmt.Sprintf("[board seq=%d task=%s attempt=%d from=%s] %s", seq, task, attempt, from, body)
-		ev := evidence
-		if ev == "" {
-			ev = fmt.Sprintf("board_seq=%d", seq)
+		if opts.taskID == "" || opts.dispatchID == "" {
+			return false, "missing Orca Dispatch IDs: pass --orca-task-id and --orca-dispatch-id for --kind done"
 		}
-		cmd = exec.Command("orca", "orchestration", "worker_done", "--result", res, "--evidence", ev)
+		args = append(args, "--type", "worker_done", "--outcome", "succeeded", "--task-id", opts.taskID, "--dispatch-id", opts.dispatchID)
 	case "msg", "verify", "stall":
-		target := to
-		if target == "" {
-			target = "coordinator"
+		// Ordinary mail can use an explicit terminal handle, orca_session_id,
+		// dispatch:<id>, run:<id>, or the caller's active Dispatch coordinator.
+		if target := firstNonEmpty(opts.to, os.Getenv("ORCA_COORDINATOR_HANDLE")); target != "" {
+			args = append(args, "--to", target)
 		}
-		subj := subject
-		if subj == "" {
-			subj = fmt.Sprintf("[%s] task=%s seq=%d", kind, task, seq)
+		messageType := "status"
+		switch kind {
+		case "msg":
+			messageType = "question"
+		case "verify":
+			// merge_ready wakes the recipient; PASS/FAIL remains in the board body.
+			messageType = "merge_ready"
 		}
-		msg := fmt.Sprintf("[board seq=%d task=%s attempt=%d from=%s] %s", seq, task, attempt, from, body)
-		cmd = exec.Command("orca", "orchestration", "send", "--to", target, "--subject", subj, "--body", msg)
+		args = append(args, "--type", messageType)
 	default:
 		return false, ""
 	}
+	if sender := firstNonEmpty(opts.senderHandle, os.Getenv("ORCA_TERMINAL_HANDLE")); sender != "" {
+		args = append(args, "--from", sender)
+	}
+	args = append(args, "--subject", subject, "--body", msg)
 
+	orcaCLI := firstNonEmpty(os.Getenv("ORCA_CLI_COMMAND"), "orca")
+	cmd := exec.Command(orcaCLI, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, strings.TrimSpace(string(out)) + " (" + err.Error() + ")"
@@ -224,10 +257,13 @@ ON CONFLICT(name) DO UPDATE SET role=excluded.role, owns_paths=excluded.owns_pat
 		reqID := fs.String("req-id", "", "idempotency key")
 		mentions := fs.String("mentions", "", "comma-separated target names")
 		body := fs.String("body", "", "message body")
-		notifyOrca := fs.Bool("notify-orca", false, "send wake notification via orca orchestration")
-		orcaTo := fs.String("orca-to", "coordinator", "target for orca orchestration send")
+		notifyOrca := fs.Bool("notify-orca", false, "send notification via orca orchestration send")
+		orcaTo := fs.String("orca-to", "", "ordinary mail target: terminal handle, orca_session_id:<id>, run:<id> or dispatch:<id>; empty uses the active Dispatch coordinator")
 		orcaSubject := fs.String("orca-subject", "", "subject for orca orchestration send")
-		orcaEvidence := fs.String("orca-evidence", "", "evidence for orca orchestration worker_done")
+		orcaEvidence := fs.String("orca-evidence", "", "evidence appended to the ordinary board notification body")
+		orcaTaskID := fs.String("orca-task-id", "", "Orca Task ID required for --kind done with --notify-orca")
+		orcaDispatchID := fs.String("orca-dispatch-id", "", "Orca Dispatch ID required for --kind done with --notify-orca")
+		orcaFrom := fs.String("orca-from", "", "Orca sender handle; defaults to ORCA_TERMINAL_HANDLE when set")
 		_ = fs.Parse(args)
 		if *author == "" || *reqID == "" {
 			fail("--from and --req-id are required")
@@ -252,11 +288,15 @@ ON CONFLICT(name) DO UPDATE SET role=excluded.role, owns_paths=excluded.owns_pat
 		}
 		seq, _ := res.LastInsertId()
 
-		notified, notifyOut := maybeNotifyOrca(
-			*notifyOrca, *kind, *task, *author,
-			*orcaTo, *orcaSubject, *body, *orcaEvidence,
-			seq, *attempt,
-		)
+		notified, notifyOut := maybeNotifyOrca(orcaNotifyOptions{
+			enabled:      *notifyOrca,
+			to:           *orcaTo,
+			subject:      *orcaSubject,
+			evidence:     *orcaEvidence,
+			taskID:       *orcaTaskID,
+			dispatchID:   *orcaDispatchID,
+			senderHandle: *orcaFrom,
+		}, *kind, *task, *author, *body, seq, *attempt)
 		outJSON(resp{
 			"ok":            true,
 			"duplicate":     false,

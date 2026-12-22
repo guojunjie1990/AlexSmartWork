@@ -13,8 +13,6 @@ go mod tidy
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BIN_DIR/boardctl.exe" .
 # macOS arm64 (Apple Silicon)
 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$BIN_DIR/boardctl-darwin-arm64" .
-# macOS amd64 (Intel)
-GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BIN_DIR/boardctl-darwin-amd64" .
 
-chmod +x "$BIN_DIR/boardctl-darwin-arm64" "$BIN_DIR/boardctl-darwin-amd64"
+chmod +x "$BIN_DIR/boardctl-darwin-arm64"
 echo "Build completed in $BIN_DIR"

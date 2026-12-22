@@ -18,26 +18,17 @@ jobs:
         with:
           go-version: "1.22"
       - name: Cross-compile Windows & macOS binaries
-        run: |
-          mkdir -p bin
-          cd cmd/boardctl
-          export CGO_ENABLED=0
-          go mod tidy
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl.exe .
-          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl-darwin-arm64 .
-          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl-darwin-amd64 .
+        run: bash skills/alex-smart-work/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: boardctl-binaries
           path: |
-            bin/boardctl.exe
-            bin/boardctl-darwin-arm64
-            bin/boardctl-darwin-amd64
+            skills/alex-smart-work/bin/boardctl.exe
+            skills/alex-smart-work/bin/boardctl-darwin-arm64
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            bin/boardctl.exe
-            bin/boardctl-darwin-arm64
-            bin/boardctl-darwin-amd64
+            skills/alex-smart-work/bin/boardctl.exe
+            skills/alex-smart-work/bin/boardctl-darwin-arm64

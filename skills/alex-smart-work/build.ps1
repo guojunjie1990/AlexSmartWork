@@ -16,10 +16,6 @@ try {
     # macOS arm64 (Apple Silicon)
     $env:GOOS = "darwin"; $env:GOARCH = "arm64"
     go build -trimpath -ldflags="-s -w" -o (Join-Path $BinDir "boardctl-darwin-arm64") .
-
-    # macOS amd64 (Intel)
-    $env:GOOS = "darwin"; $env:GOARCH = "amd64"
-    go build -trimpath -ldflags="-s -w" -o (Join-Path $BinDir "boardctl-darwin-amd64") .
 } finally {
     Pop-Location
 }
