@@ -1,0 +1,43 @@
+name: Build boardctl (Win & macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Cross-compile Windows & macOS binaries
+        run: |
+          mkdir -p bin
+          cd cmd/boardctl
+          export CGO_ENABLED=0
+          go mod tidy
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl.exe .
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../bin/boardctl-darwin-amd64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boardctl-binaries
+          path: |
+            bin/boardctl.exe
+            bin/boardctl-darwin-arm64
+            bin/boardctl-darwin-amd64
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            bin/boardctl.exe
+            bin/boardctl-darwin-arm64
+            bin/boardctl-darwin-amd64

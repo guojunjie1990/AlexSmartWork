@@ -1,0 +1,27 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+
+# Build outputs
+bin/*
+!bin/.gitkeep
+
+# Go build/test artifacts
+*.test
+*.out
+vendor/
+
+# Local agent state, runtime databases and WAL files
+.agent_work/
+.agent_temp/
+*.db
+*.db-wal
+*.db-shm
+
+# Local tooling
+.orca/
+.idea/
+.vscode/
