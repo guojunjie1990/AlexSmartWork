@@ -5,10 +5,13 @@ Desktop.ini
 *.swp
 *~
 
-# Build outputs (skill-local tools are ignored at any depth)
+# Build outputs (only checked-in boardctl targets are re-included)
 bin/
 **/bin/*
 !**/bin/.gitkeep
+!skills/alex-smart-work/bin/
+!skills/alex-smart-work/bin/boardctl.exe
+!skills/alex-smart-work/bin/boardctl-darwin-arm64
 
 # Go build/test artifacts
 *.test

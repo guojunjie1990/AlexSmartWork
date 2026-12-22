@@ -46,4 +46,4 @@ bash skills/alex-smart-work/build.sh
 cd skills/alex-smart-work/cmd/boardctl && go test ./...
 ```
 
-`boardctl` 源码位于 `skills/alex-smart-work/cmd/boardctl/`；角色派发契约、boardctl 命令模板和 `route-model.py` 位于 `skills/alex-smart-work/scripts/`；构建产物写入该技能的 `bin/`，不提交到 Git。Windows 使用 `skills/alex-smart-work/build.ps1`。仅构建 Windows amd64 和 macOS Apple Silicon arm64，不提供 macOS Intel amd64。
+`boardctl` 源码位于 `skills/alex-smart-work/cmd/boardctl/`；角色派发契约、boardctl 命令模板和 `route-model.py` 位于 `skills/alex-smart-work/scripts/`。Windows 使用 `skills/alex-smart-work/build.ps1`。仅构建 Windows amd64 和 macOS Apple Silicon arm64，不提供 macOS Intel amd64。推送到 `main` 后，GitHub Actions 会构建并把这两个二进制提交回仓库；标签构建会将二进制附到 GitHub Release。

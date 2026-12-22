@@ -1,7 +1,9 @@
-name: Build boardctl (Win & macOS)
+name: Build boardctl (Windows & macOS arm64)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -19,6 +21,18 @@ jobs:
           go-version: "1.22"
       - name: Cross-compile Windows & macOS binaries
         run: bash skills/alex-smart-work/build.sh
+      - name: Commit generated binaries to main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add skills/alex-smart-work/bin/boardctl.exe skills/alex-smart-work/bin/boardctl-darwin-arm64
+          if git diff --cached --quiet; then
+            echo "Generated boardctl binaries are already up to date."
+          else
+            git commit -m "build: refresh boardctl binaries [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: boardctl-binaries
