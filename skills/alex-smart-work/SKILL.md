@@ -1,67 +1,52 @@
 ---
 name: alex-smart-work
-description: "solo/batch/swarm 多 Agent 编排：隔离 worktree、boardctl 状态机、任务分类选模、异构只读验收与合流门禁。完整角色契约位于 scripts/，由 Coordinator 按需渲染。"
+description: "需要拆分并行子任务、跨模块协作或独立验收时启用：提供 worktree 隔离、boardctl 状态机、角色契约、异构只读验收与合流门禁的私有约定。契约见 scripts/；不替 Worker 编写业务代码。"
 license: MIT
-compatibility: Windows 使用 bin/boardctl.exe；macOS Apple Silicon 使用 bin/boardctl-darwin-arm64；不支持 macOS Intel。外部技能仅在用户显式指派时加载。
+compatibility: Windows: bin/boardctl.exe；macOS Apple Silicon: bin/boardctl-darwin-arm64（不支持 Intel）。外部技能仅显式指派时加载。
 metadata:
   author: alex
-  version: "3.7"
+  version: "3.7-slim"
 ---
 
 # Alex Smart Work
 
 ## 路由
 
-| 档位 | 使用场景 | 机制 |
+| 档位 | 适用场景 | 机制 |
 | --- | --- | --- |
-| `solo` | 单点修改、局部修复、快速调查 | 主 Agent；boardctl 可选 |
-| `batch` | 边界独立的切片、审阅或流水线 | 独立 worktree；boardctl 推荐 |
-| `swarm` | 跨模块协作、中途对齐或多模型复核 | Coordinator + Worker + Verifier；boardctl 必须 |
+| `solo` | 单点修改、局部修复、快速调查 | 主 Agent；`boardctl` 可选 |
+| `batch` | 边界独立的切片、审阅或流水线 | 独立 worktree；`boardctl` 推荐 |
+| `swarm` | 跨模块协作、中途对齐或多模型复核 | Coordinator + Worker + Verifier；`boardctl` 必须 |
 
-Coordinator 负责拆片、分配 `owns_paths`/`shared_resources`、选模型、派发、转达决策、组织验收和合流。不得替 Worker 写业务代码或高频轮询。
+Coordinator 负责拆片、分配 `owns_paths`/`shared_resources`、选模、派发、转发决策、组织验收和合流；不替 Worker 写业务代码，不高频轮询。
 
-## 只保留这些安全边界
+## 安全边界
 
-- Worker 只在指定 worktree 和 `owns_paths` 内写入；歧义必须上报，不得猜测。
-- Verifier 独立只读，不改源码、测试或 Worker worktree；模型家族必须与所有实现 Worker 不同。`FAIL` 阻断合并和清理。
-- Monitor 默认关闭；启用时只读，不进入/改动 Worker worktree，不写业务代码，不强杀仍在写盘的进程。
-- 只加载用户显式指派的外部技能；缺失时停止并报告。
-- 不 push。合并冲突、门禁失败、验收失败或复测失败时保留现场并报告。
+- 写入仅限分配的 worktree 与 `owns_paths`；歧义上报不猜测，禁止 `push`。
+- Verifier 独立只读且模型家族异构于所有实现 Worker；`FAIL` 或阻断项保留现场，禁止合流与清理。
+- Monitor 默认关闭；启用时只读，不碰 Worker worktree，不强杀写盘进程。
+- 仅加载显式指派的外部技能；缺失即停。
+- 冲突、门禁/验收/复测失败保留现场并报告。
 
-## 启动与派发
+## 执行流
 
-1. 读取项目 `AGENTS.md`（若有）、用户输入和 `git status`；创建 `<project-root>/.agent_work/<task>/`，确认 `.gitignore` 忽略协作目录及数据库。
-2. 写入类任务先创建并校验独立 worktree：`.agent_work/<task>/worktree-<worker>`，分支 `playbook/<task>-<worker>`。失败立即停止，不回退根目录。
-3. 按需读取：
-   - `references/pstack-models.md`：Worker / Verifier 的任务分类和选模规则。
-   - `scripts/boardctl-template.md`：跨平台变量与 boardctl 命令。
-   - `scripts/worker-contract.md`：Worker 派发契约。
-   - `scripts/verifier-contract.md`：Verifier 派发契约。
-   - `scripts/monitor-contract.md`：仅启用 Monitor 时读取。
-4. 先初始化 board、注册成员，再创建 Worker attempt。派发前分别为 Worker / Verifier 准备任务文件，调用 `scripts/route-model.py`，记录输出的 concrete model ID 和执行 effort。Verifier 传入所有实现端 family；无法异构时停止。
-5. 将契约中的 `{{...}}` 全部替换，落盘 `spec-<agent>.md` 后再派发。不得把路由请求值当成执行模型。
+1. **准备**：读 `AGENTS.md`（若有）、输入与 `git status`；建 `.agent_work/<task>/` 并确认 `.gitignore` 忽略协作目录与 `*.db*`。写入任务先建独立 worktree（`.agent_work/<task>/worktree-<worker>`，`playbook/<task>-<worker>`），失败即停。
+2. **选模与契约**：按需读 `scripts/boardctl-template.md` 及 `scripts/{worker,verifier,monitor}-contract.md`。初始化 board/成员/attempt 后，按“选模契约”调 `scripts/route-model.py` 获取 concrete model ID。替换 `{{...}}` 落盘 `spec-<agent>.md`，不把路由请求值当执行模型。
+3. **门禁与合流**：绑定最新 `attempt_id`（重派换新 attempt）；消息幂等与 Orca 通知细则见 `boardctl-template.md`，缺 ID 记 `notified_orca=false` 且不重复 `post`。导出 `diff-stat.txt` 与 `diff-full.txt`；仅当 `merge-check --require-verify=true` 返回 `ok: true`、attempt 最新且最新结论为 `PASS`，才按授权 `git merge --no-ff`。
+4. **收尾与审计**：合流后构建/测试通过再清理 worktree 与分支。每个 Todo 写 `Step-<NN>-<slug>.md`（状态、attempt、模型/effort、技能、产物、命令与退出码、结论），区分实测与未运行[cite: 9]。
 
-## boardctl 状态门禁
+## 选模契约
 
-- 新消息使用唯一 UUID `req-id`；传输重试复用原 ID。写板成功但 Orca 通知失败时不得重复 post。
-- 每轮 Worker 使用当前 `attempt_id`；重派创建新 attempt，旧 attempt 不得用于合流。
-- Worker 交活前跑 `wait-check`；若有点名未读消息，先 `read` 处理再发 `done`。
-- Verifier 只读检查 diff、测试证据、路径边界和完成标准，写 `PASS:` 或 `FAIL:`。
-- 归档 `diff-stat.txt` 与 `diff-full.txt`。仅当 `merge-check --require-verify=true` 返回 `ok: true`、attempt 最新且最新 verify 为 PASS，才按用户授权执行 `git merge --no-ff`。
-- 合并后构建/测试通过才清理 worktree 与分支；否则保留现场。
+分类规则与“类别 → 模型”映射内嵌在 `scripts/route-model.py`，主 Agent 不需要读取规则。默认分类器是 Magpie 决策模型 `bailian-decision/decision-model`（`/v1/systemone`）。
 
-## Orca 通知差异
-
-`boardctl` 统一用 `orca orchestration send`；CLI 优先 `ORCA_CLI_COMMAND`，否则 `orca`。参数模板在 `scripts/boardctl-template.md`。
-
-- 独立 CLI 或非 Orca 宿主：通知参数留空。
-- 普通聊天/终端用真实 handle 或 `orca_session_id:<id>`，不使用裸名 `coordinator`。
-- Orca Dispatch 使用真实 `dispatch-id`；Worker `done` 还需要真实 `task-id`。缺 ID 时可以写板，但必须报告 `notified_orca=false`。
-
-## Monitor 何时启用
-
-只在长跑多切片、异步派发或跨模块等待时启用。Coordinator 按至少 60 秒间隔调度；连续 3 个无变化周期告警，同一停滞最多 3 次。任务完成且 Verifier 已结论、Coordinator 结束、只剩 Coordinator/Monitor，或达到重报上限时退出。
-
-## 审计
-
-每个 Todo 写 `Step-<NN>-<slug>.md`，记录状态、attempt、实际模型/effort、指派技能、产物、命令与退出码、验证结论。区分实际成功与未运行项，不虚报。
+- `python3 scripts/route-model.py --role worker|verifier --task-file <task.md>`：Worker 与 Verifier 分别调用，各传完整的角色任务描述。
+- Verifier 重复传 `--exclude-family <family>`，覆盖所有实现 Worker 的模型家族；脚本按类别取模型链，模型不在目录或命中排除家族时沿该规则自己的链依次回退。
+- 分类规则共 15 个类别（`R01`–`R14` 与 `DEFAULT`），内嵌在 `CLASSIFIER_RULES`；每个类别在 `CATEGORY_MODEL_CHAINS` 中有自己的一条回退链。
+- 每条链 1 个首选 + 3 个 fallback（链长 4），链内 4 个模型家族互不相同；模型不在当前模型目录或命中排除家族时，沿该类别自己的链依次取下一个。
+- 档位首选：PRO 类别（R03–R06）首选 `deepseek/deepseek-v4-pro`；PLUS 类别（R07–R09）首选 `volc/deepseek-v4-1-flash-1214-261214`；FLASH 类别（R10/R11）是唯一含 `volc/doubao-seed-2-1-lite-260915` 的链。
+- `google/gemini-4-argon` 与 `local/qwen4-35b-a3b-ud-iq4_xs` 不在任何链中，不参与自动选模。
+- `--classifier-model <id>`：覆盖默认分类器（也支持 `MAGPIE_CLASSIFIER_MODEL`）；决策模型走 `/v1/systemone`，对话模型走 `/chat/completions`。
+- `--model <id>`：用户显式指定模型时跳过路由，只做当前模型目录与家族校验。
+- 成功时 stdout 只输出一个 concrete model ID，供 Coordinator 写入 Spec 与审计日志。
+- 脚本非零退出（决策服务不可用、类别无法识别、模型不在当前目录、无法满足家族排除）即停止该角色派发并报告，不得猜测、不得用固定模型表或类别名回退。
+- 可选环境变量：`MAGPIE_API_BASE`、`MAGPIE_CLASSIFIER_MODEL`、`MAGPIE_API_KEY`。

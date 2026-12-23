@@ -1,6 +1,6 @@
 ---
 name: alex-monorepo
-description: 为共享 Qt C++ 平台和多个产品设计 monorepo、CMake 与 vcpkg 结构。适用于新建或重整多产品 Qt 项目，不适用于一般单产品代码修改。
+description: 新建或重整共享平台的多产品 Qt C++ 仓库时启用：提供 monorepo 目录布局（platform/、products/）、CMake target 依赖方向、vcpkg baseline 约定与验收清单，模板见 templates/。不适用于一般单产品代码修改，也不代为选定具体依赖版本或产品构建耗时目标。
 license: MIT
 metadata:
   skill_id: ALEX-MONOREPO

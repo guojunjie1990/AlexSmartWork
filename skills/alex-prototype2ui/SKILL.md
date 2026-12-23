@@ -1,6 +1,6 @@
 ---
 name: alex-prototype2ui
-description: 把 PNG/JPEG、Figma 或 Penpot 原型转换为 Qt Widgets Designer .ui 和界面清单。适用于按比例布局生成；不产出 QML、业务逻辑或信号槽实现。
+description: 要把 PNG/JPEG、Figma 或 Penpot 原型还原为 Qt Widgets Designer .ui 和界面清单时启用：提供布局契约（零 margin/spacing、spacer 表达间隙、stretch 分配比例、Ignored sizePolicy）与界面清单字段。不产出 QML、业务逻辑或信号槽实现；不适用于需要绝对定位或设计任意交互的场景。
 license: MIT
 metadata:
   skill_id: ALEX-PROTOTYPE2UI

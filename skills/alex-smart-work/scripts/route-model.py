@@ -1,41 +1,101 @@
 #!/usr/bin/env python3
-"""Route one Worker or Verifier task through the configured Magpie decision route."""
+"""Route one Worker or Verifier task to a concrete model ID.
+
+The classification rules and the category -> model mapping live in this
+script. Callers pass a task description and receive only the selected model ID.
+The classifier is a Magpie decision model reached at /v1/systemone, with a
+chat-completions fallback for chat models.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
-DEFAULT_ROUTE_MODEL = "group/auto"
+DEFAULT_CLASSIFIER_MODEL = "bailian-decision/decision-model"
 ROLES = {"worker", "verifier"}
-DEFAULT_RULES_FILE = Path(__file__).resolve().parent.parent / "references" / "pstack-models.md"
+FAMILIES = ("claude", "gemini", "gpt", "grok", "deepseek", "kimi", "qwen", "glm", "minimax", "doubao", "coze")
+
+CLASSIFIER_RULES = """你是一个严格的意图路由器，用于工程任务派发。
+把给定的角色任务归入下面且仅归入一个类别。
+按顺序检查各类别，返回第一个匹配的类别。都不匹配时返回 DEFAULT。
+只输出类别 ID。不要解释，不要输出 markdown。
+
+R01_ULTRA_ARCH: 跨模块重构；内存泄漏或死锁；图像重建算法；硬件通信状态机；医疗软件合规架构；其他高风险架构或根因分析工作。
+R02_ULTRA_LONG: 很长的崩溃日志；跨多个文件的调用链追踪；完整行业标准或规范。
+R03_PRO_GRILL: 需求追问；质疑设计；权衡取舍；边界情况探测；复杂交互澄清。
+R04_PRO_PSTACK_PLAN: 编写规格说明、架构或实现计划、严格代码审查或测试策略；不包含按已有计划直接实现。
+R05_PRO_GUI_AUTO: 主动控制桌面应用或浏览器：点击、输入、导航或运行端到端 UI 测试。
+R06_PRO_UI_STATIC: 仅依据静态截图、图像、波形或错误对话框诊断布局或渲染；不包含主动 GUI 控制。
+R07_PLUS_PSTACK_IMPL: 实现已有规格或计划、修改代码、编写或修复或运行测试，或常规重构。
+R08_PLUS_SYSOPS: 用命令行或配置诊断或修改操作系统、编译器、驱动、Docker、网络或代理或开发环境。
+R09_PLUS_SEARCH: 搜索外部网站、当前技术信息、开源更新或 X/Twitter。
+R10_FLASH_TRANS: 翻译、校对或润色技术文档、论文、错误信息或邮件；不包含代码逻辑改动。
+R11_FLASH_QA: 基础概念、常规软件使用、快捷键、简单语法或轻量问题。
+R12_VISUAL_FRONTEND: 前端视觉设计、高保真原型、交互动画、3D 网页或游戏、数据可视化等需要视觉能力的界面实现。
+R13_MULTIMODAL_DOC: 图像、音频、视频、录屏、扫描件或 PDF、Office 文档的多模态理解、转录、OCR、核对与摘要。
+R14_WRITING: 面向人的写作与润色：报告、论文、说明书、演讲稿、对外邮件或科普文章；不包含技术规格与实现计划。
+DEFAULT: 小型单文件编辑、注释、小修复或以上都不匹配的任务。
+
+歧义处理规则：
+- 主动 GUI 或浏览器交互归 R05；静态截图诊断归 R06。
+- 同时包含翻译和代码逻辑改动的请求属于实现，不属于 R10。
+- 不要把真正的编码、调试或严肃工程工作归为 R11。
+- UI 或前端视觉设计、高保真原型、动画、3D 网页或游戏和数据可视化归 R12，不要降级为 R11 或 R07。
+- 图像、音频、视频、PDF、Office 文档的多模态理解归 R13；只凭单张截图诊断界面渲染问题归 R06。
+- 面向人的写作与润色归 R14；技术规格与实现计划归 R04。
+- 大型跨仓库构建、CI/CD、多 Agent 编排、深度代码审查和长时研究属于高复杂度任务（R01 / R02 / R04）。
+- 困难调试、严格验证、并发或根因分析和复杂数学或科学推理属于高复杂度任务（R01）。
+- DEFAULT 只是分类兜底；它不会取消角色安全、路径所有权、Verifier 或合流门禁要求。
+
+示例：
+- “点击重建按钮并检查桌面应用是否卡死” -> R05_PRO_GUI_AUTO
+- “仅根据截图诊断这个渲染偏移” -> R06_PRO_UI_STATIC
+- “翻译这个错误，同时修改 C++ 解析器” -> R07_PLUS_PSTACK_IMPL，绝不是 R10_FLASH_TRANS
+- “按已批准的规格实现功能和测试” -> R07_PLUS_PSTACK_IMPL
+- “独立检查 diff 和测试证据，不编辑文件” -> R04_PRO_PSTACK_PLAN
+- “设计一个带动画的高保真落地页原型” -> R12_VISUAL_FRONTEND
+- “把这段手术录屏和会议音频转写并结合 PDF 摘要” -> R13_MULTIMODAL_DOC
+- “写一篇对外发布的科普文章” -> R14_WRITING
+"""
+
+# 每条规则一条链：1 个首选 + 3 个 fallback，链内模型家族互不相同。
+# 回退顺序固定写在链里，由 main() 按顺序取第一个在目录内且未命中排除家族的模型。
+CATEGORY_MODEL_CHAINS = {
+    "R01_ULTRA_ARCH": ("favor/gpt-6.3-astra", "favor/claude-fable-5-2", "favor/gemini-4-carbon", "volc/kimi-k3-1-pro"),
+    "R02_ULTRA_LONG": ("volc/kimi-k3-1-pro", "favor/gemini-4-carbon", "favor/claude-opus-5-6", "favor/gpt-6.3-astra"),
+    "R03_PRO_GRILL": ("deepseek/deepseek-v4-pro", "volc/kimi-k3-1-pro", "favor/gemini-4-neon", "favor/gpt-6.1-terra"),
+    "R04_PRO_PSTACK_PLAN": ("deepseek/deepseek-v4-pro", "favor/gpt-6.1-terra", "favor/claude-opus-5-6", "favor/gemini-4-neon"),
+    "R05_PRO_GUI_AUTO": ("deepseek/deepseek-v4-pro", "favor/gpt-6.1-terra", "volc/doubao-seed-evolving", "volc/kimi-k3-1-pro"),
+    "R06_PRO_UI_STATIC": ("deepseek/deepseek-v4-pro", "favor/gemini-4-neon", "aliyun/qwen4-max", "favor/claude-opus-5-6"),
+    "R07_PLUS_PSTACK_IMPL": ("volc/deepseek-v4-1-flash-1214-261214", "volc/doubao-seed-evolving", "volc/coze-2-2-turbo-261215", "aliyun/qwen4-35b-a3b"),
+    "R08_PLUS_SYSOPS": ("volc/deepseek-v4-1-flash-1214-261214", "aliyun/deepseek-v4.1-flash-1214", "deepseek/deepseek-flash", "google/gemini-4-hydrogen"),
+    "R09_PLUS_SEARCH": ("volc/deepseek-v4-1-flash-1214-261214", "aliyun/deepseek-v4.1-flash-1214", "deepseek/deepseek-flash", "google/gemini-4-hydrogen"),
+    "R10_FLASH_TRANS": ("aliyun/qwen4-35b-a3b", "volc/doubao-seed-2-1-lite-260915", "google/gemini-4-hydrogen"),
+    "R11_FLASH_QA": ("aliyun/qwen4-35b-a3b", "volc/doubao-seed-2-1-lite-260915", "google/gemini-4-hydrogen"),
+    "R12_VISUAL_FRONTEND": ("favor/gpt-6.3-astra", "favor/claude-fable-5-2", "favor/gemini-4-neon", "aliyun/qwen4-max"),
+    "R13_MULTIMODAL_DOC": ("google/gemini-4-hydrogen", "aliyun/qwen4-max", "aliyun/MiniMax/MiniMax-M4", "favor/gpt-6.3-astra"),
+    "R14_WRITING": ("favor/claude-opus-5-6", "favor/gpt-6.1-terra", "favor/gemini-4-neon", "aliyun/qwen4-max"),
+    "DEFAULT": ("aliyun/deepseek-v4.1-flash-1214", "google/gemini-4-hydrogen", "volc/coze-2-2-turbo-261215", "aliyun/MiniMax/MiniMax-M4"),
+}
 
 
-def load_classifier_rules(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    start_marker = "<!-- classifier-rules:start -->"
-    end_marker = "<!-- classifier-rules:end -->"
-    if start_marker not in text or end_marker not in text:
-        raise RuntimeError(f"classifier rule markers are missing from {path}")
-    rules = text.split(start_marker, 1)[1].split(end_marker, 1)[0].strip()
-    if not rules:
-        raise RuntimeError(f"classifier rules are empty in {path}")
-    return rules
-
-
-def request_json(url: str, payload: dict, timeout: float) -> dict:
-    body = json.dumps(payload).encode("utf-8")
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+def request_json(url: str, payload: dict | None, timeout: float) -> dict:
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     api_key = os.environ.get("MAGPIE_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             data = json.loads(response.read())
@@ -51,16 +111,22 @@ def request_json(url: str, payload: dict, timeout: float) -> dict:
     return data
 
 
-def get_available_models(base_url: str, timeout: float) -> set[str]:
-    request = urllib.request.Request(
-        f"{base_url.rstrip('/')}/models", headers={"Accept": "application/json"}
+def completion(base_url: str, model: str, prompt: str, max_tokens: int, timeout: float) -> dict:
+    return request_json(
+        f"{base_url}/chat/completions",
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "reasoning_effort": "low",
+        },
+        timeout,
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.loads(response.read())
-    except Exception as exc:
-        raise RuntimeError(f"cannot read current model directory: {exc}") from exc
-    models = data.get("data") if isinstance(data, dict) else None
+
+
+def get_available_models(base_url: str, timeout: float) -> set[str]:
+    data = request_json(f"{base_url}/models", None, timeout)
+    models = data.get("data")
     if not isinstance(models, list):
         raise RuntimeError("model directory response has no data array")
     return {item["id"] for item in models if isinstance(item, dict) and isinstance(item.get("id"), str)}
@@ -68,23 +134,63 @@ def get_available_models(base_url: str, timeout: float) -> set[str]:
 
 def model_family(model_id: str) -> str:
     name = model_id.rsplit("/", 1)[-1].lower()
-    checks = (
-        ("claude", "claude"),
-        ("gemini", "gemini"),
-        ("gpt", "gpt"),
-        ("grok", "grok"),
-        ("deepseek", "deepseek"),
-        ("kimi", "kimi"),
-        ("qwen", "qwen"),
-        ("glm", "glm"),
-        ("minimax", "minimax"),
-        ("doubao", "doubao"),
-        ("coze", "coze"),
-    )
-    for marker, family in checks:
+    for marker in FAMILIES:
         if marker in name:
-            return family
-    return name.split("-", 1)[0]
+            return marker
+    raise RuntimeError(f"cannot determine model family for {model_id}; refusing to dispatch")
+
+
+def _category_criteria() -> dict[str, str]:
+    criteria: dict[str, str] = {}
+    for line in CLASSIFIER_RULES.splitlines():
+        match = re.match(r"^(R\d{2}_[A-Z_]+|DEFAULT):\s*(.+)$", line)
+        if match:
+            criteria[match.group(1)] = match.group(2)
+    return criteria
+
+
+def classify(base_url: str, classifier_model: str, prompt: str, task_description: str, role: str, timeout: float) -> str:
+    questions = {
+        "category": {
+            "type": "choice",
+            "instructions": CLASSIFIER_RULES,
+            "criteria": _category_criteria(),
+        }
+    }
+    payload = {
+        "model": classifier_model,
+        "state": {"role": role, "task": task_description, "prompt": prompt},
+        "questions": questions,
+    }
+    try:
+        result = request_json(f"{base_url}/systemone", payload, timeout)
+        answers = result.get("answers")
+        if isinstance(answers, dict):
+            answer = answers.get("category")
+            if isinstance(answer, dict):
+                choice = answer.get("choice")
+                if isinstance(choice, str) and choice in CATEGORY_MODEL_CHAINS:
+                    return choice
+                if isinstance(choice, str):
+                    raise RuntimeError(f"classifier returned unknown category: {choice}")
+    except RuntimeError as exc:
+        if "HTTP 400" not in str(exc):
+            raise
+
+    # Chat-model classifier fallback: ask for a category ID as plain text.
+    result = completion(base_url, classifier_model, prompt, 512, timeout)
+    choices = result.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError("classifier response has no choices")
+    message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+    text = (message.get("content") or "") + "\n" + (message.get("reasoning_content") or "")
+    match = re.search(r"(?<![A-Za-z0-9_])(R\d{2}_[A-Z_]+|DEFAULT)(?![A-Za-z0-9_])", text)
+    if not match:
+        raise RuntimeError("classifier response has no recognized category ID")
+    category = match.group(1)
+    if category not in CATEGORY_MODEL_CHAINS:
+        raise RuntimeError(f"classifier returned unknown category: {category}")
+    return category
 
 
 def main() -> int:
@@ -94,70 +200,63 @@ def main() -> int:
     task_group.add_argument("--task", help="complete role-specific task description")
     task_group.add_argument("--task-file", type=Path, help="UTF-8 file containing the complete role-specific task description")
     parser.add_argument(
+        "--model",
+        help="optional explicit concrete model ID to validate against the directory and forbidden families",
+    )
+    parser.add_argument(
         "--exclude-family", action="append", default=[],
         help="model family forbidden for this route; repeat for multiple families",
     )
     parser.add_argument("--base-url", default=os.environ.get("MAGPIE_API_BASE", DEFAULT_BASE_URL))
-    parser.add_argument("--route-model", default=os.environ.get("MAGPIE_ROUTE_MODEL", DEFAULT_ROUTE_MODEL))
-    parser.add_argument("--timeout", type=float, default=45.0)
-    parser.add_argument("--rules-file", type=Path, default=DEFAULT_RULES_FILE)
+    parser.add_argument("--classifier-model", default=os.environ.get("MAGPIE_CLASSIFIER_MODEL", DEFAULT_CLASSIFIER_MODEL))
+    parser.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args()
 
     base_url = args.base_url.rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         parser.error("--base-url must be an http(s) URL")
-    try:
-        task_description = args.task if args.task is not None else args.task_file.read_text(encoding="utf-8")
-    except OSError as exc:
-        print(f"route-model: cannot read task file: {exc}", file=sys.stderr)
-        return 2
-    if not task_description.strip():
-        parser.error("task description must not be empty")
-
-    role_instructions = {
-        "worker": "Route a coding implementation Worker. It writes only within owns_paths and its isolated worktree, implements the stated task, runs the listed checks, and reports results.",
-        "verifier": "Route an independent read-only Verifier. It inspects the supplied diff and evidence, must not edit files, and must use a model family different from every implementation Worker.",
-    }
     exclusions = sorted({family.strip().lower() for family in args.exclude_family if family.strip()})
-    exclusion_text = ", ".join(exclusions) if exclusions else "none"
+
     try:
-        classifier_rules = load_classifier_rules(args.rules_file)
-    except (OSError, RuntimeError) as exc:
-        print(f"route-model: {exc}", file=sys.stderr)
-        return 2
-    prompt = (
-        f"{classifier_rules}\n\n"
-        f"Role: {args.role}. {role_instructions[args.role]}\n"
-        f"Forbidden model families: {exclusion_text}.\n"
-        "Classify this task and let the configured decision router select the model. "
-        "Do not invent a model ID or output a model name in the message body.\n\n"
-        f"Task description:\n{task_description.strip()}"
-    )
-    payload = {
-        "model": args.route_model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 32,
-        "reasoning_effort": "low",
-    }
-    try:
-        result = request_json(f"{base_url}/chat/completions", payload, args.timeout)
-        model_id = result.get("model")
-        if not isinstance(model_id, str) or not model_id.strip():
-            raise RuntimeError("routing response has no concrete top-level model ID")
-        model_id = model_id.strip()
+        if args.model:
+            model_id = args.model.strip()
+        else:
+            task_description = args.task if args.task is not None else args.task_file.read_text(encoding="utf-8")
+            if not task_description.strip():
+                parser.error("task description must not be empty")
+            role_instructions = {
+                "worker": "为一个编码实现 Worker 选路：它只在 owns_paths 和独立 worktree 内写入，实现所述任务，运行列出的检查并报告结果。",
+                "verifier": "为一个独立只读 Verifier 选路：它检查提供的 diff 和证据，不得编辑文件，并必须使用与所有实现 Worker 不同的模型家族。",
+            }
+            prompt = (
+                f"{CLASSIFIER_RULES}\n\n"
+                f"角色：{args.role}。{role_instructions[args.role]}\n"
+                f"任务描述：\n{task_description.strip()}"
+            )
+            category = classify(base_url, args.classifier_model, prompt, task_description.strip(), args.role, args.timeout)
+            candidates = CATEGORY_MODEL_CHAINS[category]
+            available = get_available_models(base_url, args.timeout)
+            for candidate in candidates:
+                if candidate not in available:
+                    continue
+                if model_family(candidate) in exclusions:
+                    continue
+                print(candidate)
+                return 0
+            raise RuntimeError("no available model outside the forbidden families")
+
         available = get_available_models(base_url, args.timeout)
         if model_id not in available:
             raise RuntimeError(f"routed model is not in the current model directory: {model_id}")
         family = model_family(model_id)
         if family in exclusions:
             raise RuntimeError(
-                f"decision router returned forbidden family {family} ({model_id}); "
+                f"model returned forbidden family {family} ({model_id}); "
                 "do not dispatch; request another route or report the conflict"
             )
-        # stdout is intentionally just the concrete model ID for command substitution.
         print(model_id)
         return 0
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"route-model: {exc}", file=sys.stderr)
         return 2
 
