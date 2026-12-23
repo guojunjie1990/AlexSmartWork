@@ -7,16 +7,17 @@ metadata:
   author: alex
   version: "3.7-slim"
 ---
-
 # Alex Smart Work
 
 ## 路由
 
-| 档位 | 适用场景 | 机制 |
-| --- | --- | --- |
-| `solo` | 单点修改、局部修复、快速调查 | 主 Agent；`boardctl` 可选 |
-| `batch` | 边界独立的切片、审阅或流水线 | 独立 worktree；`boardctl` 推荐 |
+
+| 档位      | 适用场景             | 机制                                            |
+| ------- | ---------------- | --------------------------------------------- |
+| `solo`  | 单点修改、局部修复、快速调查   | 主 Agent；`boardctl` 可选                         |
+| `batch` | 边界独立的切片、审阅或流水线   | 独立 worktree；`boardctl` 推荐                     |
 | `swarm` | 跨模块协作、中途对齐或多模型复核 | Coordinator + Worker + Verifier；`boardctl` 必须 |
+
 
 Coordinator 负责拆片、分配 `owns_paths`/`shared_resources`、选模、派发、转发决策、组织验收和合流；不替 Worker 写业务代码，不高频轮询。
 
@@ -41,10 +42,8 @@ Coordinator 负责拆片、分配 `owns_paths`/`shared_resources`、选模、派
 
 - `python3 scripts/route-model.py --role worker|verifier --task-file <task.md>`：Worker 与 Verifier 分别调用，各传完整的角色任务描述。
 - Verifier 重复传 `--exclude-family <family>`，覆盖所有实现 Worker 的模型家族；脚本按类别取模型链，模型不在目录或命中排除家族时沿该规则自己的链依次回退。
-- 分类规则共 15 个类别（`R01`–`R14` 与 `DEFAULT`），内嵌在 `CLASSIFIER_RULES`；每个类别在 `CATEGORY_MODEL_CHAINS` 中有自己的一条回退链。
-- 每条链 1 个首选 + 3 个 fallback（链长 4），链内 4 个模型家族互不相同；模型不在当前模型目录或命中排除家族时，沿该类别自己的链依次取下一个。
-- 档位首选：PRO 类别（R03–R06）首选 `deepseek/deepseek-v4-pro`；PLUS 类别（R07–R09）首选 `volc/deepseek-v4-1-flash-1214-261214`；FLASH 类别（R10/R11）是唯一含 `volc/doubao-seed-2-1-lite-260915` 的链。
-- `google/gemini-4-argon` 与 `local/qwen4-35b-a3b-ud-iq4_xs` 不在任何链中，不参与自动选模。
+
+- `--exclude-family` 会对 group 做成员展开：只要该 group 内含任一被排除的模型家族，就会被跳过。`group/gpt-sol` 当前未进入任何链。
 - `--classifier-model <id>`：覆盖默认分类器（也支持 `MAGPIE_CLASSIFIER_MODEL`）；决策模型走 `/v1/systemone`，对话模型走 `/chat/completions`。
 - `--model <id>`：用户显式指定模型时跳过路由，只做当前模型目录与家族校验。
 - 成功时 stdout 只输出一个 concrete model ID，供 Coordinator 写入 Spec 与审计日志。

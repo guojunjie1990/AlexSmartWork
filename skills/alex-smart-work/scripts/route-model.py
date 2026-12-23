@@ -23,6 +23,41 @@ DEFAULT_CLASSIFIER_MODEL = "bailian-decision/decision-model"
 ROLES = {"worker", "verifier"}
 FAMILIES = ("claude", "gemini", "gpt", "grok", "deepseek", "kimi", "qwen", "glm", "minimax", "doubao", "coze")
 
+# 当前 Pi 暴露的 group/* 及其成员模型（据 Magpie 路由组定义）。
+# 用于判断某个 group 实际包含哪些模型家族，保证 --exclude-family 生效。
+GROUP_MEMBERS = {
+    "group/china-ultra": (
+        "volc/kimi-k3-1-pro",
+        "aliyun/kimi-k3.1-pro",
+        "aliyun/qwen4-max",
+        "volc/doubao-seed-evolving",
+    ),
+    "group/china-pro": (
+        "volc/deepseek-v4-pro-ga",
+        "volc/coze-2-2-turbo-261215",
+        "aliyun/deepseek-v4-pro-0813",
+        "deepseek/deepseek-v4-pro",
+    ),
+    "group/china-plus": (
+        "volc/deepseek-v4-1-flash-1214-261214",
+        "aliyun/deepseek-v4.1-flash-1214",
+        "aliyun/MiniMax/MiniMax-M4",
+        "deepseek/deepseek-flash",
+    ),
+    "group/china-flash": (
+        "aliyun/qwen4-35b-a3b",
+        "volc/doubao-seed-2-1-lite-260915",
+    ),
+    "group/claude-fable": ("favor/claude-fable-5-2",),
+    "group/claude-opus": ("favor/claude-opus-5-6",),
+    "group/gpt-astra": ("favor/gpt-6.3-astra",),
+    "group/gpt-sol": ("favor/gpt-6.2-sol",),
+    "group/gpt-terra": ("favor/gpt-6.1-terra",),
+    "group/gemini-carbon": ("favor/gemini-4-carbon",),
+    "group/gemini-neon": ("favor/gemini-4-neon",),
+    "group/gemini-hydrogen": ("google/gemini-4-hydrogen",),
+}
+
 CLASSIFIER_RULES = """你是一个严格的意图路由器，用于工程任务派发。
 把给定的角色任务归入下面且仅归入一个类别。
 按顺序检查各类别，返回第一个匹配的类别。都不匹配时返回 DEFAULT。
@@ -66,24 +101,24 @@ DEFAULT: 小型单文件编辑、注释、小修复或以上都不匹配的任�
 - “写一篇对外发布的科普文章” -> R14_WRITING
 """
 
-# 每条规则一条链：1 个首选 + 3 个 fallback，链内模型家族互不相同。
-# 回退顺序固定写在链里，由 main() 按顺序取第一个在目录内且未命中排除家族的模型。
+# 每条规则一条链：1 个首选 + 最多 3 个 fallback，全部使用当前 Pi 的 group/* 模型。
+# 链内各组所含的底层模型家族互不重叠，保证 --exclude-family 一定能选到异构模型。
 CATEGORY_MODEL_CHAINS = {
-    "R01_ULTRA_ARCH": ("favor/gpt-6.3-astra", "favor/claude-fable-5-2", "favor/gemini-4-carbon", "volc/kimi-k3-1-pro"),
-    "R02_ULTRA_LONG": ("volc/kimi-k3-1-pro", "favor/gemini-4-carbon", "favor/claude-opus-5-6", "favor/gpt-6.3-astra"),
-    "R03_PRO_GRILL": ("deepseek/deepseek-v4-pro", "volc/kimi-k3-1-pro", "favor/gemini-4-neon", "favor/gpt-6.1-terra"),
-    "R04_PRO_PSTACK_PLAN": ("deepseek/deepseek-v4-pro", "favor/gpt-6.1-terra", "favor/claude-opus-5-6", "favor/gemini-4-neon"),
-    "R05_PRO_GUI_AUTO": ("deepseek/deepseek-v4-pro", "favor/gpt-6.1-terra", "volc/doubao-seed-evolving", "volc/kimi-k3-1-pro"),
-    "R06_PRO_UI_STATIC": ("deepseek/deepseek-v4-pro", "favor/gemini-4-neon", "aliyun/qwen4-max", "favor/claude-opus-5-6"),
-    "R07_PLUS_PSTACK_IMPL": ("volc/deepseek-v4-1-flash-1214-261214", "volc/doubao-seed-evolving", "volc/coze-2-2-turbo-261215", "aliyun/qwen4-35b-a3b"),
-    "R08_PLUS_SYSOPS": ("volc/deepseek-v4-1-flash-1214-261214", "aliyun/deepseek-v4.1-flash-1214", "deepseek/deepseek-flash", "google/gemini-4-hydrogen"),
-    "R09_PLUS_SEARCH": ("volc/deepseek-v4-1-flash-1214-261214", "aliyun/deepseek-v4.1-flash-1214", "deepseek/deepseek-flash", "google/gemini-4-hydrogen"),
-    "R10_FLASH_TRANS": ("aliyun/qwen4-35b-a3b", "volc/doubao-seed-2-1-lite-260915", "google/gemini-4-hydrogen"),
-    "R11_FLASH_QA": ("aliyun/qwen4-35b-a3b", "volc/doubao-seed-2-1-lite-260915", "google/gemini-4-hydrogen"),
-    "R12_VISUAL_FRONTEND": ("favor/gpt-6.3-astra", "favor/claude-fable-5-2", "favor/gemini-4-neon", "aliyun/qwen4-max"),
-    "R13_MULTIMODAL_DOC": ("google/gemini-4-hydrogen", "aliyun/qwen4-max", "aliyun/MiniMax/MiniMax-M4", "favor/gpt-6.3-astra"),
-    "R14_WRITING": ("favor/claude-opus-5-6", "favor/gpt-6.1-terra", "favor/gemini-4-neon", "aliyun/qwen4-max"),
-    "DEFAULT": ("aliyun/deepseek-v4.1-flash-1214", "google/gemini-4-hydrogen", "volc/coze-2-2-turbo-261215", "aliyun/MiniMax/MiniMax-M4"),
+    "R01_ULTRA_ARCH": ("group/gpt-astra", "group/claude-fable", "group/gemini-carbon", "group/china-ultra"),
+    "R02_ULTRA_LONG": ("group/china-ultra", "group/gemini-carbon", "group/claude-opus", "group/gpt-astra"),
+    "R03_PRO_GRILL": ("group/china-pro", "group/gemini-neon", "group/gpt-sol", "group/china-ultra"),
+    "R04_PRO_PSTACK_PLAN": ("group/china-pro", "group/gpt-sol", "group/claude-opus", "group/gemini-neon"),
+    "R05_PRO_GUI_AUTO": ("group/china-pro", "group/gpt-sol", "group/gemini-hydrogen", "group/china-ultra"),
+    "R06_PRO_UI_STATIC": ("group/china-pro", "group/gemini-neon" "group/claude-opus", "group/china-ultra"),
+    "R07_PLUS_PSTACK_IMPL": ("group/china-plus", "group/gemini-hydrogen", "group/gpt-terra"),
+    "R08_PLUS_SYSOPS": ("group/china-plus", "group/gemini-hydrogen", "group/gpt-terra"),
+    "R09_PLUS_SEARCH": ("group/china-plus", "group/gemini-hydrogen", "group/gpt-terra"),
+    "R10_FLASH_TRANS": ("group/china-flash", "group/gemini-hydrogen", "group/gpt-terra"),
+    "R11_FLASH_QA": ("group/china-flash", "group/gemini-hydrogen", "group/gpt-terra"),
+    "R12_VISUAL_FRONTEND": ("group/gpt-astra", "group/claude-fable", "group/gemini-neon", "group/china-ultra"),
+    "R13_MULTIMODAL_DOC": ("group/gemini-hydrogen", "group/china-plus"),
+    "R14_WRITING": ("group/claude-opus", "group/gemini-neon", "group/china-ultra"),
+    "DEFAULT": ("group/china-plus", "group/gemini-hydrogen", "group/gpt-terra"),
 }
 
 
@@ -132,12 +167,22 @@ def get_available_models(base_url: str, timeout: float) -> set[str]:
     return {item["id"] for item in models if isinstance(item, dict) and isinstance(item.get("id"), str)}
 
 
-def model_family(model_id: str) -> str:
-    name = model_id.rsplit("/", 1)[-1].lower()
-    for marker in FAMILIES:
-        if marker in name:
-            return marker
-    raise RuntimeError(f"cannot determine model family for {model_id}; refusing to dispatch")
+def model_families(model_id: str) -> frozenset[str]:
+    members = GROUP_MEMBERS.get(model_id)
+    if members is None and model_id.startswith("group/"):
+        slug = model_id.split("/", 1)[1].lower()
+        for marker in FAMILIES:
+            if marker in slug:
+                return frozenset({marker})
+        raise RuntimeError(f"cannot determine model family for group {model_id}; refusing to dispatch")
+    families: set[str] = set()
+    for member in members or (model_id,):
+        name = member.rsplit("/", 1)[-1].lower()
+        matched = next((marker for marker in FAMILIES if marker in name), None)
+        if matched is None:
+            raise RuntimeError(f"cannot determine model family for {member}; refusing to dispatch")
+        families.add(matched)
+    return frozenset(families)
 
 
 def _category_criteria() -> dict[str, str]:
@@ -216,6 +261,7 @@ def main() -> int:
     if not base_url.startswith(("http://", "https://")):
         parser.error("--base-url must be an http(s) URL")
     exclusions = sorted({family.strip().lower() for family in args.exclude_family if family.strip()})
+    exclusion_set = set(exclusions)
 
     try:
         if args.model:
@@ -239,7 +285,7 @@ def main() -> int:
             for candidate in candidates:
                 if candidate not in available:
                     continue
-                if model_family(candidate) in exclusions:
+                if model_families(candidate) & exclusion_set:
                     continue
                 print(candidate)
                 return 0
@@ -248,10 +294,11 @@ def main() -> int:
         available = get_available_models(base_url, args.timeout)
         if model_id not in available:
             raise RuntimeError(f"routed model is not in the current model directory: {model_id}")
-        family = model_family(model_id)
-        if family in exclusions:
+        families = model_families(model_id)
+        forbidden = sorted(families & exclusion_set)
+        if forbidden:
             raise RuntimeError(
-                f"model returned forbidden family {family} ({model_id}); "
+                f"model returned forbidden family {', '.join(forbidden)} ({model_id}); "
                 "do not dispatch; request another route or report the conflict"
             )
         print(model_id)
