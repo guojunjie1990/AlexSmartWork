@@ -2,7 +2,7 @@
 name: alex-smart-work
 description: "需要拆分并行子任务、跨模块协作或独立验收时启用：提供 worktree 隔离、boardctl 状态机、角色契约、异构只读验收与合流门禁的私有约定。契约见 scripts/；不替 Worker 编写业务代码。"
 license: MIT
-compatibility: Windows: bin/boardctl.exe；macOS Apple Silicon: bin/boardctl-darwin-arm64（不支持 Intel）。外部技能仅显式指派时加载。
+compatibility: "Windows: bin/boardctl.exe；macOS Apple Silicon: bin/boardctl-darwin-arm64（不支持 Intel）。外部技能仅显式指派时加载。"
 metadata:
   author: alex
   version: "3.7-slim"
