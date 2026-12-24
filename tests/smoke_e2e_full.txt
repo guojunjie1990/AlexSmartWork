@@ -1,2 +1,0 @@
-smoke-e2e-full controlled test artifact
-BATCH_B_OK

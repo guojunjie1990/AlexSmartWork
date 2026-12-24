@@ -1,2 +1,0 @@
-smoke-e2e-v32 controlled test artifact
-SWARM_WORKER_OK
